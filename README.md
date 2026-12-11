@@ -22,11 +22,6 @@ npm run dev
 
 **Windows:**
 ```bash
-run-backend.bat
-```
-
-**Вручную:**
-```bash
 cd backend
 python -m venv venv
 venv\Scripts\activate  # Windows
@@ -59,36 +54,6 @@ python app.py
 - Рисование
 - Чат
 
-## Структура
-
-```
-├── backend/
-│   ├── app.py          # Flask приложение
-│   ├── config.py       # Конфигурация
-│   ├── models.py       # Модели БД (User, GameSession)
-│   ├── auth.py         # API авторизации
-│   ├── game.py         # API игровых сессий
-│   ├── events.py       # SocketIO обработчики
-│   └── requirements.txt
-├── src/
-│   ├── composables/
-│   │   ├── useSocket.js        # WebSocket composable
-│   │   └── useGameBoardPan.js  # Панорамирование
-│   ├── stores/
-│   │   ├── user.js             # Авторизация
-│   │   └── game.js             # Игровое состояние
-│   ├── views/
-│   │   ├── AuthView.vue        # Страница входа
-│   │   └── GameView.vue        # Игровая страница
-│   └── components/
-│       └── gamePage/
-│           └── gameMain/
-│               ├── GameBoard.vue   # Игровое поле
-│               ├── GameObject.vue  # Объект на поле
-│               └── CardEditor.vue  # Редактор карт
-└── run-backend.bat     # Запуск бэкенда (Windows)
-```
-
 ## API Endpoints
 
 ### Авторизация
@@ -105,5 +70,3 @@ python app.py
 | GET | `/api/game/sessions` | Список сессий |
 | POST | `/api/game/sessions/:id/join` | Войти в сессию |
 | PUT | `/api/game/sessions/:id/state` | Сохранить состояние |
-
-См. [backend/README.md](backend/README.md) для полного описания API и WebSocket.
