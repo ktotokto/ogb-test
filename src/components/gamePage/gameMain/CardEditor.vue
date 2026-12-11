@@ -1,4 +1,4 @@
-<script setup lang="ts">
+<script setup>
 import { ref, watch } from 'vue'
 import { X, Upload, Image, RotateCcw } from 'lucide-vue-next'
 

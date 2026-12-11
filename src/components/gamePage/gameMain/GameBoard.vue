@@ -1,4 +1,4 @@
-<script setup lang="ts">
+<script setup>
 import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
 import { useGameStore } from '@/stores/game'
 import { useUserStore } from '@/stores/user'
@@ -9,7 +9,7 @@ import { usePlayerCursors } from '@/composables/usePlayerCursors'
 import CursorMarker from './CursorMarker.vue'
 import { useGameWebSocket } from '@/composables/useGameWebSocket'
 import GameHand from '../GameHand.vue'
-import { Flag, Layers, RotateCcw } from 'lucide-vue-next'
+import { Layers } from 'lucide-vue-next'
 
 defineOptions({
   inheritAttrs: false
@@ -27,6 +27,7 @@ const drawCanvasRef = ref(null)
 const selectedObjects = ref(new Set())
 const stackMode = ref(false)
 const stackSourceId = ref(null)
+const boardRotation = ref(0)
 
 const currentTool = ref('select')
 const brushColor = ref('#8b5cf6')
@@ -71,24 +72,22 @@ const objects = computed(() => gameStore.objects || [])
 const drawings = computed(() => gameStore.drawings || [])
 const cardDeck = ref([])
 const editingCard = ref(null)
-const isRotate = ref(false)
+
+const objectsWithStackCount = computed(() => {
+  const stackCounts = {}
+  objects.value.forEach(obj => {
+    if (obj.stackId) {
+      stackCounts[obj.stackId] = (stackCounts[obj.stackId] || 0) + 1
+    }
+  })
+  return objects.value.map(obj => ({
+    ...obj,
+    _stackCount: obj.stackId ? (stackCounts[obj.stackId] || 0) : 0
+  }))
+})
 
 const showCardPanel = ref(false)
 const selectedCard = ref(null)
-
-const boardStyles = computed(() => ({
-  minWidth: '100%',
-  minHeight: '100%',
-  aspectRatio: '1 / 1',
-  position: 'absolute',
-  top: '50%',
-  left: '50%',
-  overflow: 'hidden',
-  transform: `translate(-50%, -50%) rotate(${gameStore.settings.boardRotation}deg)`,
-  transformOrigin: 'center center',
-  transition: 'transform 0.4s',
-  willChange: 'transform'
-}))
 
 const gridStyles = computed(() => ({
   backgroundImage: showGrid.value ? `
@@ -100,9 +99,7 @@ const gridStyles = computed(() => ({
   width: '100000px',
   height: '100000px',
   transform: `translate(${panOffset.value.x}px, ${panOffset.value.y}px) scale(${zoom.value})`,
-  transformOrigin: '0 0',
-  transition: 'transform 0.3s cubic-bezier(0.25, 1, 0.5, 1)',
-  willChange: 'transform'
+  transformOrigin: '0 0'
 }))
 
 const cursorStyle = computed(() => {
@@ -123,83 +120,13 @@ const initDrawCanvas = () => {
   canvas.height = window.innerHeight
 }
 
-// const getWorldPos = (event) => {
-//   if (!boardContainerRef.value) return { x: 50000, y: 50000 }
-//   const canvasRect = boardContainerRef.value.getBoundingClientRect()
-
-//   return {
-//     x: (event.clientX - canvasRect.left + 50000 - panOffset.value.x) / zoom.value,
-//     y: (event.clientY - canvasRect.top + 50000 - panOffset.value.y) / zoom.value
-//   }
-// }
-
-
-
-// const getWorldPos = (event) => {
-//   if (!boardContainerRef.value) return { x: 50000, y: 50000 }
-//   const canvasRect = boardContainerRef.value.getBoundingClientRect()
-
-//   const targetX = event.clientX - canvasRect.left - panOffset.value.x
-//   const targetY = event.clientY - canvasRect.top - panOffset.value.y
-
-//   const angleRad = -gameStore.settings.boardRotation
-//   const cos = Math.cos(angleRad)
-//   const sin = Math.sin(angleRad)
-
-//   const rotatedX = targetX * cos - targetY * sin
-//   const rotatedY = targetY * sin + targetY * cos
-
-//   const finalX = Math.round((rotatedX + 50000) / zoom.value)
-//   const finalY = Math.round((rotatedY + 50000) / zoom.value)
-
-//   console.log(finalX)
-//   console.log(finalY)
-  
-  
-//   return {
-//     x: finalX,
-//     y: finalY
-//   }
-// }
-
 const getWorldPos = (event) => {
-  if (!boardContainerRef.value) return { x: 50000, y: 50000 }
-  const canvasRect = boardContainerRef.value.getBoundingClientRect()
-
-  const screenCenterX = canvasRect.width / 2
-  const screenCenterY = canvasRect.height / 2
-
-  const targetX = event.clientX - canvasRect.left - screenCenterX
-  const targetY = event.clientY - canvasRect.top - screenCenterY
-
-  const angleRad = -gameStore.settings.boardRotation
-  const cos = Math.cos(angleRad)
-  const sin = Math.sin(angleRad)
-
-  const rotatedX = targetX * cos - targetY * sin
-  const rotatedY = targetX * sin + targetY * cos
-
-  const finalX = Math.round((rotatedX + screenCenterX - panOffset.value.x) / zoom.value + 50000)
-  const finalY = Math.round((rotatedY + screenCenterY - panOffset.value.y) / zoom.value + 50000)
-
-  // console.log(finalX, "X")
-  // console.log(finalY, "Y")
-  
+  if (!drawCanvasRef.value) return { x: 50000, y: 50000 }
+  const canvasRect = drawCanvasRef.value.getBoundingClientRect()
   return {
-    x: finalX,
-    y: finalY
+    x: (event.clientX - canvasRect.left + 50000 - panOffset.value.x) / zoom.value,
+    y: (event.clientY - canvasRect.top + 50000 - panOffset.value.y) / zoom.value
   }
-}
-
-const resetZoomBoard = () => {
-  const canvasRect = boardContainerRef.value.getBoundingClientRect()
-  const screenCenterX = canvasRect.width / 2
-  const screenCenterY = canvasRect.height / 2
-  panOffset.value = {   
-    x: screenCenterX,
-    y: screenCenterY
-  }
-  resetZoom()
 }
 
 const startDrawing = (event) => {
@@ -342,10 +269,12 @@ const addCardToBoard = (card, event) => {
     position: { x: world.x - 60, y: world.y - 90 },
     width: 120,
     height: 180,
-    rotation: gameStore.settings.boardRotation,
-    ownerId: currentUser.value?.id,
+    rotation: 0,
+    owner: currentUser.value?.id || 'user',
     resizable: true,
     faceUp: true,
+    stackId: null,
+    stackIndex: 0,
     cardData: { ...containerCardData }
   }
   gameStore.addObject(newCard)
@@ -403,7 +332,14 @@ const handleObjectMove = ({ objectId, position, final }) => {
   if (!obj) return
 
   const lastPosition = { ...obj.position }
-  gameStore.updateObject(objectId, { position })
+
+  // During live drag: update local state only (no save, no duplicate socket emit)
+  // During final drop: persist
+  if (final) {
+    gameStore.updateObject(objectId, { position })
+  } else {
+    gameStore.updateObjectSilent(objectId, { position })
+  }
 
   if (final && obj.type === 'card') {
     const overlappedDeck = checkDeckOverlap(position, objectId)
@@ -415,34 +351,62 @@ const handleObjectMove = ({ objectId, position, final }) => {
         socket.value.emit('deck:addCard', {
           sessionId: gameStore.sessionId,
           deckId: overlappedDeck.id,
-          card: { id: obj.id, label: obj.label, cardData: obj.cardData }
+          card: {
+            id: obj.id,
+            label: obj.label,
+            cardData: obj.cardData,
+            width: obj.width,
+            height: obj.height,
+            shape: obj.shape,
+            rotation: obj.rotation ?? 0
+          }
         })
       }
       return
     }
   }
 
-  if (selectedObjects.value.has(objectId)) {
+  // Sync positions of all other selected objects together with the dragged one
+  if (selectedObjects.value.has(objectId) && selectedObjects.value.size > 1) {
     const offsetX = position.x - (lastPosition.x || position.x)
     const offsetY = position.y - (lastPosition.y || position.y)
 
-    selectedObjects.value.forEach(id => {
-      if (id !== objectId) {
-        const otherObj = gameStore.objects.find(o => o.id === id)
-        if (otherObj) {
-          gameStore.updateObject(id, {
-            position: { x: otherObj.position.x + offsetX, y: otherObj.position.y + offsetY }
-          })
+    if (offsetX !== 0 || offsetY !== 0) {
+      const batchUpdates = []
+
+      selectedObjects.value.forEach(id => {
+        if (id !== objectId) {
+          const otherObj = gameStore.objects.find(o => o.id === id)
+          if (otherObj) {
+            const newPos = { x: otherObj.position.x + offsetX, y: otherObj.position.y + offsetY }
+            if (final) {
+              gameStore.updateObject(id, { position: newPos })
+            } else {
+              gameStore.updateObjectSilent(id, { position: newPos })
+            }
+            batchUpdates.push({ objectId: id, position: newPos })
+          }
         }
+      })
+
+      // Batch-sync all selected objects in one message on final drop
+      if (final && batchUpdates.length > 0 && socket.value && gameStore.sessionId) {
+        socket.value.emit('object:sync', {
+          sessionId: gameStore.sessionId,
+          userId: userStore.userId,
+          update: { type: 'batch-move', batch: batchUpdates }
+        })
       }
-    })
+    }
   }
 
-  if (socket.value && gameStore.sessionId) {
+  // NOTE: live drag socket emission is handled by GameObject.vue (throttled at 20fps)
+  // Only emit here for final drop of the primary object
+  if (final && socket.value && gameStore.sessionId) {
     socket.value.emit('object:sync', {
       sessionId: gameStore.sessionId,
       userId: userStore.userId,
-      update: { objectId, changes: { position }, type: 'move' }
+      update: { objectId, changes: { position }, type: 'move-end' }
     })
   }
 }
@@ -453,7 +417,7 @@ const handleAddToHand = (objectId) => {
 
   gameStore.updateObject(objectId, {
     inHand: true,
-    ownerId: userStore.userId
+    owner: userStore.userId
   })
 
   if (socket.value && gameStore.sessionId) {
@@ -462,7 +426,7 @@ const handleAddToHand = (objectId) => {
       userId: userStore.userId,
       update: {
         objectId,
-        changes: { inHand: true, ownerId: userStore.userId },
+        changes: { inHand: true, owner: userStore.userId },
         type: 'hand-add'
       }
     })
@@ -473,10 +437,8 @@ const handleAddToHand = (objectId) => {
 
 const handleDrawFromDeck = (deckId, position) => {
   const drawnCards = gameStore.drawFromDeck(deckId, 1, position)
-  console.log(drawnCards);
 
   if (drawnCards.length > 0) {
-    console.log(12345);
     const newCard = drawnCards[0]
     const deck = gameStore.decks.find(d => d.id === deckId)
 
@@ -495,6 +457,25 @@ const handleDrawFromDeck = (deckId, position) => {
         }
       })
     }
+  }
+}
+
+const handleSecretDrawFromDeck = (deckId) => {
+  const result = gameStore.secretDrawFromDeck(deckId)
+  if (!result) return
+
+  const { deck } = result
+
+  // Только сообщаем другим об уменьшении колоды — данные карты не передаются
+  if (socket.value && gameStore.sessionId) {
+    socket.value.emit('deck:draw', {
+      sessionId: gameStore.sessionId,
+      deckId,
+      deckState: {
+        cards: deck.cards,
+        cardCount: deck.cardCount
+      }
+    })
   }
 }
 
@@ -531,12 +512,12 @@ const createDeckOnBoard = (event) => {
     width: 120,
     height: 180,
     rotation: 0,
+    owner: userStore.userId,
     ownerId: userStore.userId,
     cards: [],
     cardCount: 0
   }
-
-  gameStore.addDeck({ id: deck.id, label: deck.label, cards: [], cardCount: 0 }, { x: world.x - 60, y: world.y - 90 })
+  gameStore.addDeck({ id: deck.id, name: deck.label, cards: [], cardCount: 0 }, { x: world.x - 60, y: world.y - 90 })
   if (socket.value && gameStore.sessionId) {
     socket.value.emit('deck:create', { sessionId: gameStore.sessionId, deck })
   }
@@ -600,12 +581,9 @@ const handleObjectDelete = (objectId) => {
   }
 }
 
-const handleObjectDuplicate = (object) => {
-  const newObject = {
-    ...object,
-    id: `obj_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
-    position: { x: object.position.x + 20, y: object.position.y + 20 }
-  }
+const handleObjectDuplicate = (newObject) => {
+  // newObject already has a fresh unique ID and offset position from GameObject.handleDuplicate
+  // Add locally and broadcast once — no duplicate IDs, no double events
   gameStore.addObject(newObject)
   if (socket.value && gameStore.sessionId) {
     socket.value.emit('object:create', {
@@ -618,7 +596,7 @@ const handleObjectDuplicate = (object) => {
 const handleObjectRotate = ({ objectId, rotation }) => {
   if (!objectId) return
   gameStore.updateObject(objectId, { rotation })
-
+  
   if (socket.value && gameStore.sessionId) {
     socket.value.emit('object:sync', {
       sessionId: gameStore.sessionId,
@@ -761,15 +739,6 @@ const handleKeyUp = (event) => {
   }
 }
 
-const handleBoardRotate = () => {
-  isRotate.value = true
-  gameStore.settings.boardRotation = (gameStore.settings.boardRotation + 90) % 360
-  setTimeout(() => {
-    isRotate.value = false
-  }, 300)
-  gameStore.debouncedSave()
-}
-
 const setTool = (tool) => {
   currentTool.value = tool
   if (tool !== 'addCard') {
@@ -804,12 +773,30 @@ onMounted(() => {
     socket.value.on('object:sync', (data) => {
       if (data.sessionId !== gameStore.sessionId) return
       if (data.userId === userStore.userId) return
-      const { objectId, changes } = data.update
-      gameStore.updateObject(objectId, changes)
+
+      const update = data.update
+      if (update.type === 'batch-move') {
+        // Batch: update multiple objects at once (multi-select drag)
+        update.batch.forEach(({ objectId, position }) => {
+          gameStore.updateObjectSilent(objectId, { position })
+        })
+      } else {
+        // Single object update — use silent for position-only moves, full for state changes
+        const isPositionOnly = update.changes && Object.keys(update.changes).length === 1 && 'position' in update.changes
+        if (isPositionOnly) {
+          gameStore.updateObjectSilent(update.objectId, update.changes)
+        } else {
+          gameStore.updateObject(update.objectId, update.changes)
+        }
+      }
     })
     socket.value?.on('deck:create', (data) => {
       if (data.sessionId !== gameStore.sessionId || data.userId === userStore.userId) return
       gameStore.addDeck(data.deck, data.deck.position)
+    })
+    socket.value?.on('deck:update', (data) => {
+      if (data.sessionId !== gameStore.sessionId || data.userId === userStore.userId) return
+      gameStore.updateDeck(data.deck.id, data.deck)
     })
     socket.value.on('deck:addCard', (data) => {
       if (data.sessionId !== gameStore.sessionId || data.userId === userStore.userId) return
@@ -862,6 +849,7 @@ onUnmounted(() => {
 <template>
   <GameHand :isShiftPressed="isShiftPressed" @return-card="addCardToBoard" @select-card="selectCardToAdd" />
 
+  <!-- ✅ Фон теперь реактивно привязан к backgroundColor из стора -->
   <div class="w-full h-full relative overflow-hidden" :style="{
     cursor: cursorStyle,
     backgroundColor: backgroundColor
@@ -873,7 +861,7 @@ onUnmounted(() => {
       :username="cursor.username" :color="cursor.color" :zoom="zoom" />
 
     <div ref="boardContainerRef" class="absolute inset-0 board-pan-area z-0" @click="handleBoardClick"
-      @mousedown="handleBoardMouseDown" :style="boardStyles">
+      @mousedown="handleBoardMouseDown">
       <div ref="boardRef" class="board-background" :style="gridStyles">
         <div v-if="isSelecting" class="absolute border-2 border-violet-400 bg-violet-500/20 pointer-events-none" :style="{
           left: Math.min(selectionStart.x, selectionEnd.x) + 'px',
@@ -883,13 +871,15 @@ onUnmounted(() => {
           zIndex: 5
         }" />
 
-        <GameObject v-for="(obj, index) in objects" :key="obj.id" :object="obj"
+        <GameObject v-for="(obj, index) in objectsWithStackCount" :key="obj.id" :object="obj"
           :is-selected="selectedObjects.has(obj.id)" :is-draggable="currentTool === 'select'"
           :is-resizable="obj.resizable !== false" :zoom="zoom" :grid-size="Number(gridSize)" :snap-to-grid="false"
-          :is-shift-pressed="isShiftPressed" :style="{ zIndex: 999 - index }" @select="handleObjectSelect"
-          @move="handleObjectMove" @delete="handleObjectDelete" @duplicate="handleObjectDuplicate"
-          @rotate="handleObjectRotate" @flip="handleCardFlip" @draw-from-deck="handleDrawFromDeck"
-          @shuffle-deck="handleShuffleDeck" @spread-deck="handleSpreadDeck" @add-to-hand="handleAddToHand" />
+          :is-shift-pressed="isShiftPressed" :board-rotation="boardRotation" :style="{ zIndex: 999 - index }"
+          @select="handleObjectSelect" @move="handleObjectMove" @delete="handleObjectDelete"
+          @duplicate="handleObjectDuplicate" @rotate="handleObjectRotate" @flip="handleCardFlip"
+          @draw-from-deck="handleDrawFromDeck" @draw-secret="handleSecretDrawFromDeck"
+          @shuffle-deck="handleShuffleDeck" @spread-deck="handleSpreadDeck"
+          @add-to-hand="handleAddToHand" />
       </div>
     </div>
 
@@ -956,6 +946,7 @@ onUnmounted(() => {
       </button>
     </div>
 
+    <!-- Остальные панели без изменений -->
     <div v-if="showCardPanel"
       class="absolute left-24 top-1/2 -translate-y-1/2 w-72 bg-slate-800/90 backdrop-blur rounded-2xl border border-white/10 p-4 shadow-2xl z-50 toolbar">
       <div class="flex items-center justify-between mb-4">
@@ -1036,7 +1027,7 @@ onUnmounted(() => {
             d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0zM10 7v6m3-3H7" />
         </svg>
       </button>
-      <button @click="resetZoomBoard()"
+      <button @click="resetZoom()"
         class="w-12 h-12 rounded-xl bg-slate-800/60 hover:bg-slate-700 flex items-center justify-center text-white transition-all shadow-lg border border-white/10 text-xs font-bold">
         {{ Math.round(zoom * 100) }}%
       </button>
@@ -1046,10 +1037,6 @@ onUnmounted(() => {
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
             d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0zM13 10H7" />
         </svg>
-      </button>
-      <button @click="handleBoardRotate()"
-        class="w-12 h-12 rounded-xl bg-slate-800/60 hover:bg-slate-700 flex items-center justify-center text-white transition-all shadow-lg border border-white/10">
-        <RotateCcw class="w-5 h-5" />
       </button>
     </div>
 

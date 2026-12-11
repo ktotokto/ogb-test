@@ -1,28 +1,44 @@
-import { fileURLToPath, URL } from 'node:url'
+import { defineConfig } from "vite";
+import vue from "@vitejs/plugin-vue";
+import tailwindcss from "@tailwindcss/vite";
+import path from "path";
 
-import { defineConfig } from 'vite'
-import vue from '@vitejs/plugin-vue'
-import vueDevTools from 'vite-plugin-vue-devtools'
+const port = Number(process.env.PORT || 5173);
+const basePath = process.env.BASE_PATH || "/";
+const FLASK_PORT = process.env.FLASK_PORT || "5000";
 
-import tailwindcss from '@tailwindcss/vite'
-
-// https://vite.dev/config/
 export default defineConfig({
-  plugins: [
-    vue(),
-    vueDevTools(),
-    tailwindcss(),
-  ],
+  base: basePath,
+  plugins: [vue(), tailwindcss()],
   resolve: {
     alias: {
-      '@': fileURLToPath(new URL('./src', import.meta.url))
+      "@": path.resolve(import.meta.dirname, "src"),
     },
   },
-    server: {
-    host: '0.0.0.0',
-    port: 5173,
-    cors: true,
+  root: path.resolve(import.meta.dirname),
+  build: {
+    outDir: path.resolve(import.meta.dirname, "dist/public"),
+    emptyOutDir: true,
+  },
+  server: {
+    port,
+    host: "0.0.0.0",
     allowedHosts: true,
-    hmr: { protocol: 'wss', clientPort: 443 }
-  }
-})
+    proxy: {
+      "/api": {
+        target: `http://127.0.0.1:${FLASK_PORT}`,
+        changeOrigin: true,
+      },
+      "/socket.io": {
+        target: `http://127.0.0.1:${FLASK_PORT}`,
+        changeOrigin: true,
+        ws: true,
+      },
+    },
+  },
+  preview: {
+    port,
+    host: "0.0.0.0",
+    allowedHosts: true,
+  },
+});

@@ -1,4 +1,4 @@
-<script setup lang="ts">
+<script setup>
 import { ref } from 'vue'
 import GameHeader from './GameHeader.vue'
 import GameMain from './gameMain/GameBoard.vue'

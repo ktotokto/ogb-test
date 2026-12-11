@@ -1,4 +1,4 @@
-<script setup lang="ts">
+<script setup>
 import { ref, computed } from 'vue'
 import { Layers, Square, Gamepad2, Trees } from 'lucide-vue-next'
 import DeckEditor from './editor/DeckEditor.vue'

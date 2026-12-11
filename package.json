@@ -1,12 +1,13 @@
 {
-  "name": "ogb-test",
+  "name": "@workspace/ogb",
   "version": "0.0.0",
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "vite build",
-    "preview": "vite preview"
+    "dev": "vite --config vite.config.ts --host 0.0.0.0",
+    "build": "vite build --config vite.config.ts",
+    "serve": "vite preview --config vite.config.ts --host 0.0.0.0",
+    "typecheck": "echo 'no typecheck for js project'"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.2.1",
@@ -27,13 +28,10 @@
     "vue-sonner": "^1.0.3"
   },
   "devDependencies": {
-    "@types/node": "^25.9.1",
-    "@vitejs/plugin-vue": "^6.0.4",
-    "typescript": "^6.0.3",
-    "vite": "^7.3.1",
-    "vite-plugin-vue-devtools": "^8.0.6"
-  },
-  "engines": {
-    "node": "^20.19.0 || >=22.12.0"
+    "@replit/vite-plugin-dev-banner": "^0.1.1",
+    "@replit/vite-plugin-runtime-error-modal": "^0.0.6",
+    "@vitejs/plugin-vue": "^5.2.3",
+    "@types/node": "^25.3.3",
+    "vite": "^7.3.2"
   }
 }

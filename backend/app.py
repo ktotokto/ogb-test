@@ -23,7 +23,7 @@ socketio = SocketIO(
 jwt = JWTManager()
 
 def create_app(config_class=Config):
-    static_dir = os.path.join(os.path.dirname(__file__), '../dist')
+    static_dir = os.path.join(os.path.dirname(__file__), '../dist/public')
     
     if not os.path.exists(static_dir):
         logger.warning("Папка 'dist' не найдена. Запустите 'npm run build' во фронтенде.")

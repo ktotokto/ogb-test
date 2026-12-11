@@ -1,7 +1,7 @@
-<script setup lang="ts">
+<script setup>
 import { ref, computed, onMounted, watch, toRef } from 'vue'
 import { useInteractDrag } from '@/composables/useInteractDrag'
-import { RotateCcw, Trash2, Copy, FlipVertical, Layers, Hand, Plus, Shuffle, LayoutGrid, Lock, Box } from 'lucide-vue-next'
+import { RotateCw, Trash2, Copy, FlipVertical, Layers, Hand, Plus, Shuffle, LayoutGrid, Lock, Box, EyeOff } from 'lucide-vue-next'
 import { useGameWebSocket } from '@/composables/useGameWebSocket'
 import { useGameStore } from '@/stores/game'
 import { useUserStore } from '@/stores/user'
@@ -19,14 +19,15 @@ const props = defineProps({
   zoom: { type: Number, default: 1 },
   gridSize: { type: Number, default: 20 },
   snapToGrid: { type: Boolean, default: false },
-  isShiftPressed: { type: Boolean }
+  isShiftPressed: { type: Boolean },
+  boardRotation: { type: Number, default: 0 }
 })
 
 const emit = defineEmits([
   'select', 'move', 'resize', 'delete',
   'duplicate', 'rotate', 'drag-start', 'drag-end',
   'flip', 'stack-remove', 'add-object-to-hand',
-  'draw-from-deck', 'shuffle-deck', 'spread-deck'
+  'draw-from-deck', 'draw-secret', 'shuffle-deck', 'spread-deck'
 ])
 
 const objectRef = ref(null)
@@ -38,6 +39,10 @@ const isDeck = computed(() => props.object.type === 'deck')
 const deckCardCount = computed(() => props.object.cardCount || props.object.cards?.length || 0)
 const isDragEnabled = computed(() => props.isDraggable && !props.object.locked)
 
+// Throttle: max 20 updates/sec during drag (50ms interval)
+const SYNC_THROTTLE_MS = 50
+let lastSyncTime = 0
+
 const { isDragging, position, updatePosition } = useInteractDrag(objectRef, {
   enabled: isDragEnabled,
   snapToGrid: props.snapToGrid,
@@ -46,16 +51,23 @@ const { isDragging, position, updatePosition } = useInteractDrag(objectRef, {
 
   onDragStart: (event, pos) => {
     if (props.object.locked) return false
+    lastSyncTime = 0
     emit('select', props.object)
     emit('drag-start', props.object)
   },
 
   onDragMove: (event, pos) => {
+    // Update local state immediately (no socket, no save)
     emit('move', {
       objectId: props.object.id,
       position: { x: pos.x, y: pos.y },
       live: true
     })
+
+    // Throttle socket emissions to 20fps max
+    const now = performance.now()
+    if (now - lastSyncTime < SYNC_THROTTLE_MS) return
+    lastSyncTime = now
 
     if (socket?.value && gameStore.sessionId) {
       socket.value.emit('object:sync', {
@@ -63,6 +75,7 @@ const { isDragging, position, updatePosition } = useInteractDrag(objectRef, {
         userId: userStore.userId,
         update: {
           objectId: props.object.id,
+          // Only send position — never send cardData/image blobs during drag
           changes: { position: { x: pos.x, y: pos.y } },
           type: 'move'
         }
@@ -80,6 +93,7 @@ const { isDragging, position, updatePosition } = useInteractDrag(objectRef, {
       final: true
     })
 
+    // Always send final position immediately (no throttle)
     if (socket?.value && gameStore.sessionId) {
       socket.value.emit('object:sync', {
         sessionId: gameStore.sessionId,
@@ -120,6 +134,11 @@ const handleDrawFromDeck = () => {
   emit('draw-from-deck', props.object.id, props.object.position)
 }
 
+const handleSecretDraw = () => {
+  if (!isDeck.value) return
+  emit('draw-secret', props.object.id)
+}
+
 const handleShuffleDeck = () => {
   if (!isDeck.value) return
   emit('shuffle-deck', props.object.id)
@@ -129,6 +148,8 @@ const handleSpreadDeck = () => {
   if (!isDeck.value) return
   emit('spread-deck', props.object.id, props.object.position)
 }
+
+
 
 onMounted(() => {
   if (props.object.position && objectRef.value) {
@@ -145,11 +166,7 @@ watch(() => props.object.position, (newPos) => {
 const objectStyles = computed(() => ({
   width: `${props.object.width || 100}px`,
   height: `${props.object.height || 100}px`,
-  transformOrigin: 'center center'
-}))
-
-const rotateStyle = computed(() => ({
-  rotate: `-${props.object.rotation}deg`,
+  zIndex: isExpanded.value ? 1000 : (props.object.stackId ? (props.object.stackIndex + 1) * 10 : (props.object.zIndex || 1)),
   transformOrigin: 'center center'
 }))
 
@@ -161,8 +178,6 @@ const handleClick = (event) => {
 
 const handleContextMenu = (event) => {
   if (isDeck.value && deckCardCount.value > 0) {
-    console.log(props.object);
-    
     event.preventDefault()
     emit('draw-from-deck', props.object.id, props.object.position)
     return
@@ -196,26 +211,20 @@ const handleAddHand = () => {
 const handleDuplicate = () => {
   const newObject = {
     ...props.object,
-    id: `obj_${Date.now()}`,
+    id: `obj_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
     position: {
       x: props.object.position.x + 20,
       y: props.object.position.y + 20
     }
   }
+  // Only emit to parent — GameBoard handles the socket:create broadcast
   emit('duplicate', newObject)
-
-  if (socket?.value && gameStore.sessionId) {
-    socket.value.emit('object:create', {
-      sessionId: gameStore.sessionId,
-      object: newObject
-    })
-  }
-
   showContextMenu.value = false
 }
 
 const handleRotate = () => {
   const newRotation = ((props.object.rotation || 0) + 90) % 360
+  
   emit('rotate', { 
     objectId: props.object.id, 
     rotation: newRotation 
@@ -244,17 +253,90 @@ const closeContextMenu = () => {
   showContextMenu.value = false
 }
 
+// --- Dice ---
+const isRolling = ref(false)
 
+const diceDots = computed(() => {
+  const v = Math.min(6, Math.max(1, props.object.value || 1))
+  // 3×3 grid: true = dot present
+  const patterns = {
+    1: [0,0,0, 0,1,0, 0,0,0],
+    2: [1,0,0, 0,0,0, 0,0,1],
+    3: [1,0,0, 0,1,0, 0,0,1],
+    4: [1,0,1, 0,0,0, 1,0,1],
+    5: [1,0,1, 0,1,0, 1,0,1],
+    6: [1,0,1, 1,0,1, 1,0,1],
+  }
+  return patterns[v] || patterns[1]
+})
+
+const rollDice = () => {
+  if (isRolling.value || props.object.locked) return
+  const sides = props.object.diceSides || 6
+  isRolling.value = true
+
+  // Animate through random values before landing
+  let ticks = 0
+  const maxTicks = 8
+  const interval = setInterval(() => {
+    const interim = Math.floor(Math.random() * sides) + 1
+    gameStore.updateObjectSilent(props.object.id, { value: interim })
+    ticks++
+    if (ticks >= maxTicks) {
+      clearInterval(interval)
+      const result = Math.floor(Math.random() * sides) + 1
+      gameStore.updateObject(props.object.id, { value: result })
+      isRolling.value = false
+      if (socket?.value && gameStore.sessionId) {
+        socket.value.emit('object:sync', {
+          sessionId: gameStore.sessionId,
+          userId: userStore.userId,
+          update: { objectId: props.object.id, changes: { value: result }, type: 'dice-roll' }
+        })
+      }
+    }
+  }, 60)
+}
+
+// --- Counter ---
+const changeCounter = (delta) => {
+  if (props.object.locked) return
+  const newCount = Math.max(0, (props.object.count ?? 0) + delta)
+  gameStore.updateObject(props.object.id, { count: newCount })
+  if (socket?.value && gameStore.sessionId) {
+    socket.value.emit('object:sync', {
+      sessionId: gameStore.sessionId,
+      userId: userStore.userId,
+      update: { objectId: props.object.id, changes: { count: newCount }, type: 'counter-update' }
+    })
+  }
+}
+
+const stackCount = computed(() => {
+  if (!props.object.stackId) return 0
+  return props.object._stackCount || 0
+})
+
+const isTopOfStack = computed(() => {
+  if (!props.object.stackId) return false
+  return props.object.stackIndex === Math.max(0, stackCount.value - 1)
+})
 </script>
 
 <template>
   <div ref="objectRef" class="absolute select-none game-object group" :style="objectStyles" @click="handleClick"
     @contextmenu.prevent="handleContextMenu" @mouseenter="isHovered = true" @mouseleave="isHovered = false">
-    <div class="w-full h-full relative transition-all duration-300 ease-out" :style="rotateStyle" :class="[
+    <div class="w-full h-full relative transition-all duration-300 ease-out" :class="[
       isDragging ? 'cursor-grabbing z-50 scale-105' : 'cursor-grab hover:scale-[1.02]',
       object.locked ? 'cursor-not-allowed opacity-80' : '',
-      isHovered && !isSelected && 'ring-2 ring-violet-400/30 shadow-[0_0_20px_rgba(139,92,246,0.2)]',
+      isHovered && !isSelected && 'ring-2 ring-violet-400/30 shadow-[0_0_20px_rgba(139,92,246,0.2)]'
     ]">
+
+      <template v-if="object.stackId && !isTopOfStack">
+        <div class="absolute inset-0 bg-slate-700/50"
+          :style="{ transform: `translate(${-(stackCount - stackIndex - 1) * 2}px, ${-(stackCount - stackIndex - 1) * 2}px)` }">
+        </div>
+      </template>
 
       <div
         class="absolute inset-0 bg-gradient-to-br from-white/15 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-300 pointer-events-none">
@@ -266,6 +348,11 @@ const closeContextMenu = () => {
           class="px-3 py-1 rounded-full bg-slate-900/80 backdrop-blur-md border border-violet-500/40 shadow-lg text-[10px] font-semibold text-violet-200 tracking-wide uppercase">
           {{ object.label || object.type }}
         </div>
+      </div>
+
+      <div v-if="stackCount > 1"
+        class="absolute -top-2.5 -right-2.5 z-20 w-7 h-7 rounded-full bg-violet-600 text-white text-xs font-bold flex items-center justify-center shadow-lg border-2 border-slate-900">
+        {{ stackCount }}
       </div>
 
       <div class="w-full h-full relative overflow-hidden transition-all duration-300" :class="[
@@ -354,17 +441,75 @@ const closeContextMenu = () => {
           </div>
         </template>
 
+        <template v-else-if="object.type === 'dice'">
+          <div
+            class="w-full h-full flex flex-col items-center justify-center cursor-pointer relative select-none"
+            :class="isRolling ? 'animate-spin-once' : 'hover:brightness-110 active:scale-95'"
+            style="background: linear-gradient(145deg, #1e293b 0%, #0f172a 100%); border: 2px solid rgba(255,255,255,0.12);"
+            @click.stop="rollDice">
+
+            <!-- Dots for d6 -->
+            <template v-if="(object.diceSides || 6) === 6">
+              <div class="grid gap-1 p-2" style="grid-template-columns: repeat(3, 1fr); grid-template-rows: repeat(3, 1fr);"
+                :style="{ width: `${Math.min(object.width, object.height) * 0.7}px`, height: `${Math.min(object.width, object.height) * 0.7}px` }">
+                <div v-for="(hasDot, i) in diceDots" :key="i" class="flex items-center justify-center">
+                  <div v-if="hasDot" class="rounded-full bg-white shadow-md"
+                    :style="{ width: `${Math.max(4, Math.min(object.width, object.height) * 0.13)}px`, height: `${Math.max(4, Math.min(object.width, object.height) * 0.13)}px` }">
+                  </div>
+                </div>
+              </div>
+            </template>
+
+            <!-- Number for non-d6 -->
+            <template v-else>
+              <div class="text-white font-black drop-shadow-lg leading-none"
+                :style="{ fontSize: `${Math.min(object.width, object.height) * 0.42}px` }">
+                {{ object.value || 1 }}
+              </div>
+            </template>
+
+            <!-- Dice type badge -->
+            <div class="absolute bottom-1.5 left-0 right-0 text-center">
+              <span class="text-[9px] text-slate-400 font-bold tracking-widest uppercase">d{{ object.diceSides || 6 }}</span>
+            </div>
+
+            <!-- Roll hint -->
+            <div v-if="!isRolling"
+              class="absolute inset-0 flex items-center justify-center opacity-0 hover:opacity-100 transition-opacity duration-200 rounded-xl"
+              style="background: rgba(139, 92, 246, 0.12);">
+              <span class="text-[10px] text-violet-300 font-semibold">Бросить</span>
+            </div>
+
+            <!-- Rolling overlay -->
+            <div v-if="isRolling"
+              class="absolute inset-0 flex items-center justify-center rounded-xl"
+              style="background: rgba(139, 92, 246, 0.15);">
+              <div class="w-2 h-2 rounded-full bg-violet-400 animate-ping"></div>
+            </div>
+          </div>
+        </template>
+
         <template v-else-if="object.type === 'counter'">
           <div
-            class="w-full h-full flex flex-col items-center justify-center cursor-pointer hover:scale-105 active:scale-95 transition-transform duration-200 relative"
-            :style="{ background: `linear-gradient(135deg, ${object.color || '#f59e0b'}cc, ${object.color || '#f59e0b'}88)` }"
-            @click="changeCounter(1)">
-            <div class="text-3xl mb-0.5 drop-shadow-lg">🪙</div>
-            <div class="text-white font-bold text-xl drop-shadow-md">{{ object.count ?? 0 }}</div>
-            <div class="text-white/80 text-[10px] font-medium">шт</div>
+            class="w-full h-full flex flex-col items-center justify-center cursor-pointer transition-all duration-200 relative select-none"
+            :style="{ background: `linear-gradient(135deg, ${object.color || '#f59e0b'}cc, ${object.color || '#f59e0b'}66)` }">
+            <div class="text-white font-black drop-shadow-lg leading-none mb-1"
+              :style="{ fontSize: `${Math.min(object.width || 50, object.height || 50) * 0.38}px` }">
+              {{ object.count ?? 0 }}
+            </div>
+            <!-- +/- buttons -->
+            <div class="flex gap-1.5">
+              <button @click.stop="changeCounter(-1)"
+                class="w-6 h-6 rounded-full bg-black/30 hover:bg-black/50 text-white font-bold text-sm flex items-center justify-center transition-colors border border-white/20 leading-none">
+                −
+              </button>
+              <button @click.stop="changeCounter(1)"
+                class="w-6 h-6 rounded-full bg-black/30 hover:bg-black/50 text-white font-bold text-sm flex items-center justify-center transition-colors border border-white/20 leading-none">
+                +
+              </button>
+            </div>
             <div v-if="object.label" class="absolute bottom-1 left-0 right-0 text-center">
-              <span class="text-[9px] px-1.5 py-0.5 rounded bg-black/40 text-white backdrop-blur-sm">{{ object.label
-                }}</span>
+              <span class="text-[9px] px-1.5 py-0.5 rounded bg-black/40 text-white backdrop-blur-sm font-medium">{{ object.label }}</span>
             </div>
           </div>
         </template>
@@ -407,7 +552,7 @@ const closeContextMenu = () => {
         <button @click.stop="handleRotate"
           class="p-2 rounded-lg hover:bg-violet-500/20 text-slate-300 hover:text-violet-300 transition-colors"
           title="Повернуть">
-          <RotateCcw class="w-4 h-4" />
+          <RotateCw class="w-4 h-4" />
         </button>
         <button v-if="!isDeck" @click.stop="handleDuplicate"
           class="p-2 rounded-lg hover:bg-cyan-500/20 text-slate-300 hover:text-cyan-300 transition-colors"
@@ -421,8 +566,13 @@ const closeContextMenu = () => {
         </button>
         <button v-if="isDeck && deckCardCount > 0" @click.stop="handleDrawFromDeck"
           class="p-2 rounded-lg hover:bg-emerald-500/20 text-slate-300 hover:text-emerald-300 transition-colors"
-          title="Достать карту">
+          title="Достать карту на стол">
           <Plus class="w-4 h-4" />
+        </button>
+        <button v-if="isDeck && deckCardCount > 0" @click.stop="handleSecretDraw"
+          class="p-2 rounded-lg hover:bg-indigo-500/20 text-slate-300 hover:text-indigo-300 transition-colors"
+          title="Взять карту в руку тайно (другие видят только уменьшение колоды)">
+          <EyeOff class="w-4 h-4" />
         </button>
         <button v-if="isDeck && deckCardCount > 1" @click.stop="handleShuffleDeck"
           class="p-2 rounded-lg hover:bg-blue-500/20 text-slate-300 hover:text-blue-300 transition-colors"
@@ -460,6 +610,10 @@ const closeContextMenu = () => {
           <FlipVertical class="w-4 h-4" /> {{ object.faceUp === false ? 'Повернуть лицом вверх' : 'Повернуть лицом вниз'
           }}
         </button>
+        <button v-if="object.stackId" @click="emit('stack-remove', object.id); showContextMenu.value = false"
+          class="w-full px-4 py-2.5 text-left text-sm text-slate-300 hover:bg-orange-500/10 hover:text-orange-300 flex items-center gap-3 transition-colors rounded-lg mx-1">
+          <Layers class="w-4 h-4" /> Убрать из стопки
+        </button>
         <button @click="toggleObjectLock"
           :class="['w-full px-4 py-2.5 text-left text-sm flex items-center gap-3 transition-colors rounded-lg mx-1', object.locked ? 'text-amber-400 hover:bg-amber-500/10' : 'text-slate-300 hover:bg-slate-500/10']">
           <Lock class="w-4 h-4" />
@@ -467,7 +621,7 @@ const closeContextMenu = () => {
         </button>
         <button @click="handleRotate"
           class="w-full px-4 py-2.5 text-left text-sm text-slate-300 hover:bg-cyan-500/10 hover:text-cyan-300 flex items-center gap-3 transition-colors rounded-lg mx-1">
-          <RotateCcw class="w-4 h-4" /> Повернуть на 90°
+          <RotateCw class="w-4 h-4" /> Повернуть на 90°
         </button>
         <hr class="border-white/10 my-1.5" />
         <button @click="handleDelete"

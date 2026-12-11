@@ -1,4 +1,4 @@
-<script setup lang="ts">
+<script setup>
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { Clock} from 'lucide-vue-next'
 import { useRouter } from 'vue-router'

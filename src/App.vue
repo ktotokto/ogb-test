@@ -1,4 +1,4 @@
-<script setup lang="ts">
+<script setup>
 import AppHeader from './components/layout/AppHeader.vue'
 import { RouterView } from 'vue-router'
 </script>

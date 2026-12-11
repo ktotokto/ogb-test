@@ -1,4 +1,4 @@
-<script setup lang="ts">
+<script setup>
 import { ref, onMounted } from 'vue'
 import { useGameStore } from '@/stores/game'
 import { useUserStore } from '@/stores/user'
@@ -22,7 +22,8 @@ const confirmClear = ref(false)
 const confirmDelete = ref(null)
 const notification = ref({ show: false, type: 'success', message: '' })
 
-const API_BASE = 'http://localhost:5000/api/game'
+// Используем относительный URL — запросы проходят через общий прокси
+const API_BASE = '/api/game'
 const api = axios.create({
   baseURL: API_BASE,
   headers: { 'Content-Type': 'application/json' }

@@ -384,6 +384,11 @@ def register_events():
 
     @socketio.on('object:update')
     def handle_object_update(data):
+        """
+        Relay-only: no DB write per call.
+        Persistence is handled by the REST /save endpoint (debouncedSave on client).
+        This avoids reading/writing the full state JSON blob on every drag event.
+        """
         try:
             user = get_current_user()
             if not user:
@@ -396,24 +401,12 @@ def register_events():
             if not session_id or not object_id:
                 return
 
-            session = GameSession.query.get(session_id)
-            if session:
-                state = json.loads(session.state) if session.state else {}
-                if 'objects' in state:
-                    for obj in state['objects']:
-                        if obj.get('id') == object_id:
-                            obj.update(updates)
-                            obj['updatedAt'] = datetime.utcnow().isoformat()
-                            break
-                session.state = json.dumps(state)
-                session.updated_at = datetime.utcnow()
-                db.session.commit()
-
             emit('object:updated', {
                 'objectId': object_id,
                 'updates': updates,
-                'sessionId': session_id
-            }, room=session_id)
+                'sessionId': session_id,
+                'userId': user.id
+            }, room=session_id, include_self=False)
         except Exception as e:
             print(f"Object update error: {e}")
 
@@ -448,7 +441,10 @@ def register_events():
 
     @socketio.on('object:sync')
     def handle_object_sync(data):
-        """ОПТИМИЗИРОВАНО: Без записи в БД для производительности"""
+        """
+        Pure relay — no DB writes, no validation overhead.
+        Handles both single-object moves and batch-move (multi-select).
+        """
         try:
             user = get_current_user()
             if not user:
@@ -460,16 +456,14 @@ def register_events():
             if not session_id or not update_data:
                 return
 
-            # Просто пересылаем всем в комнате БЕЗ сохранения в БД
             emit('object:sync', {
                 'userId': user.id,
-                'username': user.username,
                 'update': update_data,
                 'sessionId': session_id
             }, room=session_id, include_self=False)
 
         except Exception as e:
-            print(f"❌ Object sync error: {e}")
+            print(f"Object sync error: {e}")
 
     @socketio.on('drawing:create')
     def handle_drawing_create(data):
